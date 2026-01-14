@@ -16,6 +16,7 @@ namespace THEBADDEST
         [SerializeField] private List<CSVDataType> columnTypes;
         [SerializeField] private List<List<CSVTableCell>> rows;
         [SerializeField] private string filePath;
+        [SerializeField] private bool isDirty = false;
 
         public string TableName
         {
@@ -30,6 +31,7 @@ namespace THEBADDEST
 
         public int ColumnCount => headers?.Count ?? 0;
         public int RowCount => rows?.Count ?? 0;
+        public bool IsDirty => isDirty;
 
         public CSVTable(string name, string path = "")
         {
@@ -38,6 +40,23 @@ namespace THEBADDEST
             headers = new List<string>();
             columnTypes = new List<CSVDataType>();
             rows = new List<List<CSVTableCell>>();
+            isDirty = false;
+        }
+
+        /// <summary>
+        /// Mark table as dirty (has unsaved changes)
+        /// </summary>
+        public void MarkDirty()
+        {
+            isDirty = true;
+        }
+
+        /// <summary>
+        /// Mark table as clean (saved)
+        /// </summary>
+        public void MarkClean()
+        {
+            isDirty = false;
         }
 
         /// <summary>
@@ -72,6 +91,7 @@ namespace THEBADDEST
                 newRow.Add(new CSVTableCell("", columnTypes[i]));
             }
             rows.Add(newRow);
+            MarkDirty();
         }
 
         /// <summary>
@@ -97,6 +117,7 @@ namespace THEBADDEST
             if (index >= 0 && index < rows.Count)
             {
                 rows.RemoveAt(index);
+                MarkDirty();
             }
         }
 
@@ -113,6 +134,7 @@ namespace THEBADDEST
             {
                 row.Add(new CSVTableCell("", type));
             }
+            MarkDirty();
         }
 
         /// <summary>
@@ -132,6 +154,7 @@ namespace THEBADDEST
                         row.RemoveAt(index);
                     }
                 }
+                MarkDirty();
             }
         }
 
@@ -143,6 +166,7 @@ namespace THEBADDEST
             if (index >= 0 && index < headers.Count)
             {
                 headers[index] = newName;
+                MarkDirty();
             }
         }
 
@@ -180,6 +204,115 @@ namespace THEBADDEST
         public void SetFilePath(string path)
         {
             filePath = path;
+        }
+
+        /// <summary>
+        /// Sort a column ascending or descending
+        /// </summary>
+        public void SortColumn(int columnIndex, bool ascending)
+        {
+            if (columnIndex < 0 || columnIndex >= ColumnCount) return;
+
+            rows.Sort((row1, row2) =>
+            {
+                var cell1 = row1[columnIndex];
+                var cell2 = row2[columnIndex];
+                var val1 = cell1.GetTypedValue();
+                var val2 = cell2.GetTypedValue();
+
+                int comparison = 0;
+                if (val1 == null && val2 == null) comparison = 0;
+                else if (val1 == null) comparison = -1;
+                else if (val2 == null) comparison = 1;
+                else if (val1 is IComparable comp1 && val2 is IComparable comp2)
+                {
+                    comparison = comp1.CompareTo(comp2);
+                }
+                else
+                {
+                    comparison = string.Compare(cell1.ToString(), cell2.ToString(), StringComparison.OrdinalIgnoreCase);
+                }
+
+                return ascending ? comparison : -comparison;
+            });
+
+            MarkDirty();
+        }
+
+        /// <summary>
+        /// Reorder a column from one index to another
+        /// </summary>
+        public void ReorderColumn(int fromIndex, int toIndex)
+        {
+            if (fromIndex < 0 || fromIndex >= ColumnCount || toIndex < 0 || toIndex >= ColumnCount) return;
+            if (fromIndex == toIndex) return;
+
+            // Reorder header and type
+            string header = headers[fromIndex];
+            CSVDataType type = columnTypes[fromIndex];
+            headers.RemoveAt(fromIndex);
+            columnTypes.RemoveAt(fromIndex);
+            headers.Insert(toIndex, header);
+            columnTypes.Insert(toIndex, type);
+
+            // Reorder cells in all rows
+            foreach (var row in rows)
+            {
+                CSVTableCell cell = row[fromIndex];
+                row.RemoveAt(fromIndex);
+                row.Insert(toIndex, cell);
+            }
+
+            MarkDirty();
+        }
+
+        /// <summary>
+        /// Duplicate a column
+        /// </summary>
+        public void DuplicateColumn(int columnIndex)
+        {
+            if (columnIndex < 0 || columnIndex >= ColumnCount) return;
+
+            string originalHeader = headers[columnIndex];
+            string newHeader = originalHeader + "_Copy";
+            CSVDataType type = columnTypes[columnIndex];
+
+            // Find unique name if _Copy already exists
+            int copyNum = 1;
+            while (headers.Contains(newHeader))
+            {
+                newHeader = originalHeader + "_Copy" + copyNum;
+                copyNum++;
+            }
+
+            headers.Add(newHeader);
+            columnTypes.Add(type);
+
+            foreach (var row in rows)
+            {
+                var originalCell = row[columnIndex];
+                var newCell = new CSVTableCell(originalCell.RawValue, type);
+                row.Add(newCell);
+            }
+
+            MarkDirty();
+        }
+
+        /// <summary>
+        /// Duplicate a row
+        /// </summary>
+        public void DuplicateRow(int rowIndex)
+        {
+            if (rowIndex < 0 || rowIndex >= rows.Count) return;
+
+            var originalRow = rows[rowIndex];
+            var newRow = new List<CSVTableCell>();
+            foreach (var cell in originalRow)
+            {
+                newRow.Add(new CSVTableCell(cell.RawValue, cell.DataType));
+            }
+            rows.Insert(rowIndex + 1, newRow);
+            MarkDirty();
         }
     }
 }

@@ -85,6 +85,12 @@ namespace THEBADDEST
                 ImportCSVFile();
             }
             EditorGUILayout.EndHorizontal();
+            
+            // Export button
+            if (GUILayout.Button("Export CSV", GUILayout.Height(25)))
+            {
+                ExportCSVFile();
+            }
 
             // Refresh button
             if (GUILayout.Button("Refresh List", GUILayout.Height(20)))
@@ -162,6 +168,13 @@ namespace THEBADDEST
         {
             GenericMenu menu = new GenericMenu();
             menu.AddItem(new GUIContent("Rename Table"), false, () => ShowRenameTableDialog(tableName));
+            menu.AddItem(new GUIContent("Export CSV"), false, () =>
+            {
+                if (selectedTableName == tableName)
+                {
+                    ExportCSVFile();
+                }
+            });
             menu.AddItem(new GUIContent("Delete Table"), false, () =>
             {
                 if (EditorUtility.DisplayDialog("Delete Table",
@@ -269,7 +282,12 @@ namespace THEBADDEST
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
             if (selectedTable != null)
             {
-                EditorGUILayout.LabelField($"Table: {selectedTable.TableName}", EditorStyles.boldLabel);
+                string tableNameDisplay = $"Table: {selectedTable.TableName}";
+                if (selectedTable.IsDirty)
+                {
+                    tableNameDisplay += " *";
+                }
+                EditorGUILayout.LabelField(tableNameDisplay, EditorStyles.boldLabel);
             }
             else
             {
@@ -381,6 +399,37 @@ namespace THEBADDEST
             if (needsRefresh)
             {
                 RefreshTableList();
+            }
+            
+            // Auto-save
+            if (selectedTable != null)
+            {
+                CSVAutoSaveManager.Update(selectedTable);
+            }
+        }
+        
+        private void ExportCSVFile()
+        {
+            if (selectedTable == null)
+            {
+                EditorUtility.DisplayDialog("Export CSV", "No table selected.", "OK");
+                return;
+            }
+            
+            string defaultFileName = $"{selectedTable.TableName}.csv";
+            string path = EditorUtility.SaveFilePanel("Export CSV File", "", defaultFileName, "csv");
+            if (!string.IsNullOrEmpty(path))
+            {
+                // Get filtered rows and selected columns from tableUI if available
+                // For now, export all data
+                if (CSVTableManager.ExportTableToFile(selectedTable, path))
+                {
+                    EditorUtility.DisplayDialog("Export CSV", "Table exported successfully!", "OK");
+                }
+                else
+                {
+                    EditorUtility.DisplayDialog("Export CSV", "Failed to export table.", "OK");
+                }
             }
         }
     }

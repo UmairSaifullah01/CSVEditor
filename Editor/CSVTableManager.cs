@@ -351,5 +351,80 @@ namespace THEBADDEST
             // This could be enhanced with change tracking
             return true;
         }
+
+        /// <summary>
+        /// Export a table to a custom file path
+        /// </summary>
+        public static bool ExportTableToFile(CSVTable table, string filePath, List<int> filteredRowIndices = null, HashSet<int> selectedColumns = null)
+        {
+            if (table == null || string.IsNullOrEmpty(filePath))
+                return false;
+
+            try
+            {
+                StringBuilder csv = new StringBuilder();
+
+                // Determine which columns to export
+                List<int> columnsToExport = new List<int>();
+                if (selectedColumns != null && selectedColumns.Count > 0)
+                {
+                    columnsToExport.AddRange(selectedColumns);
+                    columnsToExport.Sort();
+                }
+                else
+                {
+                    for (int i = 0; i < table.ColumnCount; i++)
+                    {
+                        columnsToExport.Add(i);
+                    }
+                }
+
+                // Write headers (only selected columns)
+                List<string> headerValues = new List<string>();
+                foreach (int colIndex in columnsToExport)
+                {
+                    if (colIndex >= 0 && colIndex < table.Headers.Count)
+                    {
+                        headerValues.Add(table.Headers[colIndex]);
+                    }
+                }
+                csv.AppendLine(FormatCSVLine(headerValues));
+
+                // Determine which rows to export
+                List<int> rowsToExport = filteredRowIndices ?? new List<int>();
+                if (rowsToExport.Count == 0)
+                {
+                    for (int i = 0; i < table.RowCount; i++)
+                    {
+                        rowsToExport.Add(i);
+                    }
+                }
+
+                // Write rows
+                foreach (int rowIndex in rowsToExport)
+                {
+                    if (rowIndex < 0 || rowIndex >= table.Rows.Count) continue;
+
+                    var row = table.Rows[rowIndex];
+                    List<string> rowValues = new List<string>();
+                    foreach (int colIndex in columnsToExport)
+                    {
+                        if (colIndex >= 0 && colIndex < row.Count)
+                        {
+                            rowValues.Add(row[colIndex].ToString());
+                        }
+                    }
+                    csv.AppendLine(FormatCSVLine(rowValues));
+                }
+
+                File.WriteAllText(filePath, csv.ToString(), Encoding.UTF8);
+                return true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogError($"Error exporting CSV table {table.TableName}: {e.Message}");
+                return false;
+            }
+        }
     }
 }
