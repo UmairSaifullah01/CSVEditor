@@ -1,0 +1,22 @@
+{
+  "name": "com.thebaddest.csveditor",
+  "displayName": "CSV Editor",
+  "version": "1.0.0",
+  "description": "A Google Sheets-like CSV editor for Unity with table management, data type validation, and intuitive editing interface.",
+  "keywords": [
+    "csv",
+    "editor",
+    "spreadsheet",
+    "data"
+  ],
+  "samples": [],
+  "relatedPackages": {},
+  "_upm": {
+    "changelog": ""
+  },
+  "author": {
+    "name": "Umair Saifullah",
+    "email": "umairsaifullah01@gmail.com",
+    "url": "https://github.com/UmairSaifullah01"
+  }
+}
