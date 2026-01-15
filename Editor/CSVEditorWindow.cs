@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 using THEBADDEST;
@@ -11,7 +12,11 @@ namespace THEBADDEST
     public class CSVEditorWindow : EditorWindow
     {
         private Vector2 tableListScrollPosition;
-        private List<string> tableNames = new List<string>();
+        private List<string> tableNames = new List<string>(); // Legacy support
+        private Dictionary<string, List<string>> fileTables = new Dictionary<string, List<string>>(); // filePath -> list of table names
+        private Dictionary<string, bool> expandedFiles = new Dictionary<string, bool>(); // Track expanded state
+        private string selectedTableId = ""; // Format: "filePath:tableName"
+        private string selectedFilePath = "";
         private string selectedTableName = "";
         private CSVTable selectedTable;
         private CSVTableUI tableUI;
@@ -98,20 +103,36 @@ namespace THEBADDEST
                 RefreshTableList();
             }
 
+            // Define table ranges button (works on the currently selected file)
+            using (new EditorGUI.DisabledScope(string.IsNullOrEmpty(selectedFilePath)))
+            {
+                if (GUILayout.Button("Define Table Ranges", GUILayout.Height(20)))
+                {
+                    if (!string.IsNullOrEmpty(selectedFilePath))
+                    {
+                        RowRangeTableDialog.Show(selectedFilePath);
+                    }
+                }
+            }
+
             EditorGUILayout.Space(5);
 
             // Table list
             tableListScrollPosition = EditorGUILayout.BeginScrollView(tableListScrollPosition);
 
-            if (tableNames.Count == 0)
+            if (fileTables.Count == 0)
             {
                 EditorGUILayout.HelpBox("No tables found. Create a new table or import a CSV file.", MessageType.Info);
             }
             else
             {
-                foreach (string tableName in tableNames)
+                foreach (var kvp in fileTables)
                 {
-                    DrawTableListItem(tableName);
+                    string filePath = kvp.Key;
+                    string fileName = System.IO.Path.GetFileNameWithoutExtension(filePath);
+                    List<string> tablesInFile = kvp.Value;
+                    
+                    DrawFileNode(filePath, fileName, tablesInFile);
                 }
             }
 
@@ -120,23 +141,69 @@ namespace THEBADDEST
             EditorGUILayout.EndVertical();
         }
 
-        private void DrawTableListItem(string tableName)
+        private void DrawFileNode(string filePath, string fileName, List<string> tablesInFile)
         {
-            bool isSelected = selectedTableName == tableName;
+            bool isExpanded = expandedFiles.ContainsKey(filePath) && expandedFiles[filePath];
+            
+            EditorGUILayout.BeginHorizontal();
+            
+            // Expand/collapse button
+            string expandIcon = isExpanded ? "▼" : "▶";
+            if (GUILayout.Button(expandIcon, EditorStyles.label, GUILayout.Width(15), GUILayout.Height(20)))
+            {
+                expandedFiles[filePath] = !isExpanded;
+            }
+            
+            // File name
+            if (GUILayout.Button($"📁 {fileName}", EditorStyles.label, GUILayout.Height(20), GUILayout.ExpandWidth(true)))
+            {
+                // Toggle expand on click
+                expandedFiles[filePath] = !isExpanded;
+            }
+            
+            // Context menu for file
+            if (Event.current.type == EventType.ContextClick)
+            {
+                Rect buttonRect = GUILayoutUtility.GetLastRect();
+                if (buttonRect.Contains(Event.current.mousePosition))
+                {
+                    ShowFileContextMenu(filePath, fileName);
+                    Event.current.Use();
+                }
+            }
+            
+            EditorGUILayout.EndHorizontal();
+            
+            // Draw tables if expanded
+            if (isExpanded)
+            {
+                EditorGUI.indentLevel++;
+                foreach (string tableName in tablesInFile)
+                {
+                    DrawTableListItem(filePath, tableName);
+                }
+                EditorGUI.indentLevel--;
+            }
+        }
+        
+        private void DrawTableListItem(string filePath, string tableName)
+        {
+            string tableId = $"{filePath}:{tableName}";
+            bool isSelected = selectedTableId == tableId;
 
             EditorGUILayout.BeginHorizontal();
 
             // Selection button with double-click to rename
-            if (GUILayout.Button(tableName, isSelected ? EditorStyles.miniButtonMid : EditorStyles.label,
+            if (GUILayout.Button($"  {tableName}", isSelected ? EditorStyles.miniButtonMid : EditorStyles.label,
                 GUILayout.Height(20), GUILayout.ExpandWidth(true)))
             {
                 if (Event.current.clickCount == 2)
                 {
-                    ShowRenameTableDialog(tableName);
+                    ShowRenameTableDialog(filePath, tableName);
                 }
                 else
                 {
-                    SelectTable(tableName);
+                    SelectTable(filePath, tableName);
                 }
             }
 
@@ -146,7 +213,7 @@ namespace THEBADDEST
                 Rect buttonRect = GUILayoutUtility.GetLastRect();
                 if (buttonRect.Contains(Event.current.mousePosition))
                 {
-                    ShowTableContextMenu(tableName);
+                    ShowTableContextMenu(filePath, tableName);
                     Event.current.Use();
                 }
             }
@@ -155,84 +222,129 @@ namespace THEBADDEST
             if (GUILayout.Button("×", EditorStyles.miniButtonRight, GUILayout.Width(20), GUILayout.Height(20)))
             {
                 if (EditorUtility.DisplayDialog("Delete Table",
-                    $"Are you sure you want to delete table '{tableName}'?", "Yes", "No"))
+                    $"Are you sure you want to delete table '{tableName}' from '{System.IO.Path.GetFileName(filePath)}'?", "Yes", "No"))
                 {
-                    DeleteTable(tableName);
+                    DeleteTable(tableId);
                 }
             }
 
             EditorGUILayout.EndHorizontal();
         }
 
-        private void ShowTableContextMenu(string tableName)
+        private void ShowFileContextMenu(string filePath, string fileName)
         {
             GenericMenu menu = new GenericMenu();
-            menu.AddItem(new GUIContent("Rename Table"), false, () => ShowRenameTableDialog(tableName));
+            menu.AddItem(new GUIContent("Add Table"), false, () => ShowAddTableToFileDialog(filePath));
+            menu.AddItem(new GUIContent("Define Table Ranges"), false, () => RowRangeTableDialog.Show(filePath));
+            menu.AddItem(new GUIContent("Delete File"), false, () =>
+            {
+                if (EditorUtility.DisplayDialog("Delete File",
+                    $"Are you sure you want to delete file '{fileName}' and all its tables?", "Yes", "No"))
+                {
+                    DeleteFile(filePath);
+                }
+            });
+            menu.ShowAsContext();
+        }
+        
+        private void ShowTableContextMenu(string filePath, string tableName)
+        {
+            GenericMenu menu = new GenericMenu();
+            menu.AddItem(new GUIContent("Rename Table"), false, () => ShowRenameTableDialog(filePath, tableName));
             menu.AddItem(new GUIContent("Export CSV"), false, () =>
             {
-                if (selectedTableName == tableName)
+                if (selectedTableId == $"{filePath}:{tableName}")
                 {
                     ExportCSVFile();
                 }
             });
             menu.AddItem(new GUIContent("Delete Table"), false, () =>
             {
+                string tableId = $"{filePath}:{tableName}";
                 if (EditorUtility.DisplayDialog("Delete Table",
-                    $"Are you sure you want to delete table '{tableName}'?", "Yes", "No"))
+                    $"Are you sure you want to delete table '{tableName}' from '{System.IO.Path.GetFileName(filePath)}'?", "Yes", "No"))
                 {
-                    DeleteTable(tableName);
+                    DeleteTable(tableId);
                 }
             });
             menu.ShowAsContext();
         }
 
-        private void ShowRenameTableDialog(string oldTableName)
+        private void ShowRenameTableDialog(string filePath, string oldTableName)
         {
             EditorInputDialog.Show("Rename Table", "Enter new table name:",
                 (newTableName) =>
                 {
                     if (!string.IsNullOrEmpty(newTableName) && newTableName != oldTableName)
                     {
-                        RenameTable(oldTableName, newTableName);
+                        RenameTable(filePath, oldTableName, newTableName);
                     }
                 },
                 null,
                 oldTableName);
         }
-
-        private void RenameTable(string oldTableName, string newTableName)
+        
+        private void ShowAddTableToFileDialog(string filePath)
         {
-            // Check if new name already exists
-            if (tableNames.Contains(newTableName))
+            CreateTableDialog.Show((tableName, headers, types) =>
             {
-                EditorUtility.DisplayDialog("Error", $"Table '{newTableName}' already exists!", "OK");
+                if (!string.IsNullOrEmpty(tableName))
+                {
+                    // Check if table name already exists in file
+                    if (fileTables.ContainsKey(filePath) && fileTables[filePath].Contains(tableName))
+                    {
+                        EditorUtility.DisplayDialog("Error", $"Table '{tableName}' already exists in this file!", "OK");
+                        return;
+                    }
+                    
+                    CSVTable newTable = CSVTableManager.AddTableToFile(filePath, tableName, headers, types);
+                    if (newTable != null)
+                    {
+                        RefreshTableList();
+                        SelectTable(filePath, tableName);
+                    }
+                }
+            });
+        }
+
+        private void RenameTable(string filePath, string oldTableName, string newTableName)
+        {
+            // Check if new name already exists in file
+            if (fileTables.ContainsKey(filePath) && fileTables[filePath].Contains(newTableName))
+            {
+                EditorUtility.DisplayDialog("Error", $"Table '{newTableName}' already exists in this file!", "OK");
                 return;
             }
 
             // Load the table
-            CSVTable table = CSVTableManager.LoadTable(oldTableName);
+            CSVTable table = CSVTableManager.LoadTable(filePath, oldTableName);
             if (table == null)
             {
                 EditorUtility.DisplayDialog("Error", $"Could not load table '{oldTableName}'", "OK");
                 return;
             }
 
-            // Update table name
-            table.TableName = newTableName;
-
-            // Save with new name
-            string oldFilePath = table.FilePath;
-            string newFilePath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(oldFilePath), $"{newTableName}.csv");
-            table.SetFilePath(newFilePath);
-
-            if (CSVTableManager.SaveTable(table))
+            // For multi-table files, we need to update the table name in the file
+            // Read file, find table section, replace table name line
+            string[] lines = System.IO.File.ReadAllLines(filePath, System.Text.Encoding.UTF8);
+            var allTables = CSVFileManager.GetAllTablesInFile(filePath);
+            TableInfo tableInfo = allTables.FirstOrDefault(t => t.TableName == oldTableName);
+            
+            if (tableInfo != null)
             {
-                // Delete old file
-                CSVTableManager.DeleteTable(oldTableName);
-
+                // Replace table name line
+                lines[tableInfo.StartLineIndex] = newTableName;
+                System.IO.File.WriteAllLines(filePath, lines, System.Text.Encoding.UTF8);
+                UnityEditor.AssetDatabase.Refresh();
+                CSVFileManager.ClearCache(filePath);
+                
+                // Update table object
+                table.TableName = newTableName;
+                
                 // Update selection if this was the selected table
-                if (selectedTableName == oldTableName)
+                if (selectedTableId == $"{filePath}:{oldTableName}")
                 {
+                    selectedTableId = $"{filePath}:{newTableName}";
                     selectedTableName = newTableName;
                     selectedTable = table;
                     tableUI.CurrentTable = table;
@@ -242,7 +354,28 @@ namespace THEBADDEST
             }
             else
             {
-                EditorUtility.DisplayDialog("Error", "Failed to rename table!", "OK");
+                EditorUtility.DisplayDialog("Error", "Failed to find table in file!", "OK");
+            }
+        }
+        
+        private void DeleteFile(string filePath)
+        {
+            if (System.IO.File.Exists(filePath))
+            {
+                System.IO.File.Delete(filePath);
+                UnityEditor.AssetDatabase.Refresh();
+                CSVFileManager.ClearCache(filePath);
+                
+                if (selectedFilePath == filePath)
+                {
+                    selectedTableId = "";
+                    selectedFilePath = "";
+                    selectedTableName = "";
+                    selectedTable = null;
+                    tableUI.CurrentTable = null;
+                }
+                
+                RefreshTableList();
             }
         }
 
@@ -282,7 +415,10 @@ namespace THEBADDEST
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
             if (selectedTable != null)
             {
-                string tableNameDisplay = $"Table: {selectedTable.TableName}";
+                string fileName = !string.IsNullOrEmpty(selectedFilePath) 
+                    ? System.IO.Path.GetFileName(selectedFilePath) 
+                    : "Unknown";
+                string tableNameDisplay = $"{fileName} > {selectedTable.TableName}";
                 if (selectedTable.IsDirty)
                 {
                     tableNameDisplay += " *";
@@ -323,25 +459,62 @@ namespace THEBADDEST
 
         private void RefreshTableList()
         {
+            // Get all files
+            List<string> fileNames = CSVTableManager.GetAllFileNames();
+            fileTables.Clear();
+
+            foreach (string fileName in fileNames)
+            {
+                string filePath = System.IO.Path.Combine("Assets/CSVData", $"{fileName}.csv");
+                var tables = CSVFileManager.GetAllTablesInFile(filePath);
+                List<string> tableNamesInFile = new List<string>();
+                foreach (var tableInfo in tables)
+                {
+                    tableNamesInFile.Add(tableInfo.TableName);
+                }
+                fileTables[filePath] = tableNamesInFile;
+                
+                // Initialize expanded state if not set
+                if (!expandedFiles.ContainsKey(filePath))
+                {
+                    expandedFiles[filePath] = true; // Default to expanded
+                }
+            }
+
+            // Legacy support: also populate tableNames for backward compatibility
             tableNames = CSVTableManager.GetAllTableNames();
             needsRefresh = false;
 
             // If selected table no longer exists, clear selection
-            if (!string.IsNullOrEmpty(selectedTableName) && !tableNames.Contains(selectedTableName))
+            if (!string.IsNullOrEmpty(selectedTableId))
             {
-                selectedTableName = "";
-                selectedTable = null;
-                tableUI.CurrentTable = null;
+                bool tableExists = false;
+                if (fileTables.ContainsKey(selectedFilePath))
+                {
+                    tableExists = fileTables[selectedFilePath].Contains(selectedTableName);
+                }
+                
+                if (!tableExists)
+                {
+                    selectedTableId = "";
+                    selectedFilePath = "";
+                    selectedTableName = "";
+                    selectedTable = null;
+                    tableUI.CurrentTable = null;
+                }
             }
         }
 
-        private void SelectTable(string tableName)
+        private void SelectTable(string filePath, string tableName)
         {
-            if (selectedTableName == tableName && selectedTable != null)
+            string tableId = $"{filePath}:{tableName}";
+            if (selectedTableId == tableId && selectedTable != null)
                 return;
 
+            selectedTableId = tableId;
+            selectedFilePath = filePath;
             selectedTableName = tableName;
-            selectedTable = CSVTableManager.LoadTable(tableName);
+            selectedTable = CSVTableManager.LoadTable(filePath, tableName);
             tableUI.CurrentTable = selectedTable;
         }
 
@@ -351,11 +524,13 @@ namespace THEBADDEST
             {
                 if (!string.IsNullOrEmpty(tableName))
                 {
-                    CSVTable newTable = CSVTableManager.CreateTable(tableName, headers, types);
+                    // Create new file with this table
+                    string filePath = System.IO.Path.Combine("Assets/CSVData", $"{tableName}.csv");
+                    CSVTable newTable = CSVTableManager.AddTableToFile(filePath, tableName, headers, types);
                     if (newTable != null)
                     {
                         RefreshTableList();
-                        SelectTable(tableName);
+                        SelectTable(filePath, tableName);
                     }
                 }
             });
@@ -370,17 +545,19 @@ namespace THEBADDEST
                 if (importedTable != null)
                 {
                     RefreshTableList();
-                    SelectTable(importedTable.TableName);
+                    SelectTable(selectedFilePath,importedTable.TableName);
                 }
             }
         }
 
-        private void DeleteTable(string tableName)
+        private void DeleteTable(string tableId)
         {
-            CSVTableManager.DeleteTable(tableName);
+            CSVTableManager.DeleteTable(tableId);
 
-            if (selectedTableName == tableName)
+            if (selectedTableId == tableId)
             {
+                selectedTableId = "";
+                selectedFilePath = "";
                 selectedTableName = "";
                 selectedTable = null;
                 tableUI.CurrentTable = null;

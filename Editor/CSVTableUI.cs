@@ -271,7 +271,8 @@ namespace THEBADDEST
             }
 
             // Draw header (frozen if enabled)
-            Rect headerRect = EditorGUILayout.GetControlRect(false, HEADER_HEIGHT);
+            Rect headerRect = GUILayoutUtility.GetRect(GUIContent.none, GUIStyle.none,
+                GUILayout.Height(HEADER_HEIGHT), GUILayout.ExpandWidth(true));
             
             if (freezeHeaders)
             {
@@ -279,7 +280,8 @@ namespace THEBADDEST
                 DrawFrozenHeader(headerRect, totalWidth);
                 
                 // Adjust scroll view to account for frozen header
-                Rect scrollRect = EditorGUILayout.GetControlRect(false, 400f - HEADER_HEIGHT);
+                Rect scrollRect = GUILayoutUtility.GetRect(GUIContent.none, GUIStyle.none,
+                    GUILayout.ExpandHeight(true), GUILayout.ExpandWidth(true));
                 float scrollViewHeight = Mathf.Max((filteredRowIndices.Count - frozenRows) * ROW_HEIGHT, scrollRect.height);
                 // Use a viewport that matches scrollRect width to prevent horizontal scrollbar
                 Rect viewRect = new Rect(0, 0, Mathf.Max(totalWidth, scrollRect.width), scrollViewHeight);
@@ -299,7 +301,8 @@ namespace THEBADDEST
                 DrawHeader(headerRect, totalWidth);
 
                 // Draw rows
-                Rect scrollRect = EditorGUILayout.GetControlRect(false, 400f);
+                Rect scrollRect = GUILayoutUtility.GetRect(GUIContent.none, GUIStyle.none,
+                    GUILayout.ExpandHeight(true), GUILayout.ExpandWidth(true));
                 float scrollViewHeight = Mathf.Max(filteredRowIndices.Count * ROW_HEIGHT, scrollRect.height);
                 // Use a viewport that matches scrollRect width to prevent horizontal scrollbar
                 // But allow horizontal scrolling via scrollPosition.x
@@ -321,19 +324,22 @@ namespace THEBADDEST
         /// </summary>
         private void DrawFrozenHeader(Rect rect, float totalWidth)
         {
-            // Draw header without scroll view, but sync horizontal position with table content
+            // Clip header drawing to the header rect so it never overlaps the left sidebar
+            GUI.BeginGroup(rect);
+
+            // Inside the group, (0,0) is the top-left of the header area
             float horizontalOffset = -scrollPosition.x;
             
             // Draw row number header (always visible, not affected by horizontal scroll)
-            Rect rowNumHeaderRect = new Rect(rect.x, rect.y, ROW_NUMBER_WIDTH, HEADER_HEIGHT);
+            Rect rowNumHeaderRect = new Rect(0, 0, ROW_NUMBER_WIDTH, HEADER_HEIGHT);
             EditorGUI.DrawRect(rowNumHeaderRect, new Color(0.25f, 0.25f, 0.25f, 1f));
             EditorGUI.LabelField(rowNumHeaderRect, "#", EditorStyles.centeredGreyMiniLabel);
 
-            float xPos = rect.x + ROW_NUMBER_WIDTH + horizontalOffset;
+            float xPos = ROW_NUMBER_WIDTH + horizontalOffset;
             for (int i = 0; i < currentTable.ColumnCount; i++)
             {
                 float width = columnWidths.ContainsKey(i) ? columnWidths[i] : DEFAULT_COLUMN_WIDTH;
-                Rect columnRect = new Rect(xPos, rect.y, width, HEADER_HEIGHT);
+                Rect columnRect = new Rect(xPos, 0, width, HEADER_HEIGHT);
 
                 // Draw header background
                 EditorGUI.DrawRect(columnRect, new Color(0.3f, 0.3f, 0.3f, 1f));
@@ -364,7 +370,7 @@ namespace THEBADDEST
                 if (draggingColumnIndex.HasValue && draggingColumnIndex.Value != i && 
                     columnRect.Contains(Event.current.mousePosition))
                 {
-                    EditorGUI.DrawRect(new Rect(xPos - 2, rect.y, 4, HEADER_HEIGHT), Color.yellow);
+                    EditorGUI.DrawRect(new Rect(xPos - 2, 0, 4, HEADER_HEIGHT), Color.yellow);
                 }
                 
                 // Handle column drop
@@ -393,24 +399,29 @@ namespace THEBADDEST
 
                 xPos += width;
             }
+
+            GUI.EndGroup();
         }
 
         private void DrawHeader(Rect rect, float totalWidth)
         {
-            // Draw header without scroll view, but sync horizontal position with table content
-            // Use scrollPosition.x to offset the header content
+            // Clip header drawing to the header rect so it never overlaps the left sidebar
+            GUI.BeginGroup(rect);
+
+            // Inside the group, (0,0) is the top-left of the header area.
+            // Use scrollPosition.x to offset the header content so it scrolls with the table.
             float horizontalOffset = -scrollPosition.x;
             
             // Draw row number header (always visible, not affected by horizontal scroll)
-            Rect rowNumHeaderRect = new Rect(rect.x, rect.y, ROW_NUMBER_WIDTH, HEADER_HEIGHT);
+            Rect rowNumHeaderRect = new Rect(0, 0, ROW_NUMBER_WIDTH, HEADER_HEIGHT);
             EditorGUI.DrawRect(rowNumHeaderRect, new Color(0.25f, 0.25f, 0.25f, 1f));
             EditorGUI.LabelField(rowNumHeaderRect, "#", EditorStyles.centeredGreyMiniLabel);
 
-            float xPos = rect.x + ROW_NUMBER_WIDTH + horizontalOffset;
+            float xPos = ROW_NUMBER_WIDTH + horizontalOffset;
             for (int i = 0; i < currentTable.ColumnCount; i++)
             {
                 float width = columnWidths.ContainsKey(i) ? columnWidths[i] : DEFAULT_COLUMN_WIDTH;
-                Rect columnRect = new Rect(xPos, rect.y, width, HEADER_HEIGHT);
+                Rect columnRect = new Rect(xPos, 0, width, HEADER_HEIGHT);
 
                 // Draw header background
                 EditorGUI.DrawRect(columnRect, new Color(0.3f, 0.3f, 0.3f, 1f));
@@ -477,6 +488,8 @@ namespace THEBADDEST
 
                 xPos += width;
             }
+
+            GUI.EndGroup();
         }
 
         private void DrawRow(int rowIndex, int displayIndex, float totalWidth)

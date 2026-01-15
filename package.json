@@ -2,7 +2,7 @@
   "name": "com.thebaddest.csveditor",
   "displayName": "CSV Editor",
   "version": "1.0.0",
-  "description": "A Google Sheets-like CSV editor for Unity with table management, data type validation, and intuitive editing interface.",
+  "description": "A Google Sheets-like CSV editor for Unity with multi-table CSV support, row-range table definitions, data validation, and an intuitive grid interface.",
   "keywords": [
     "csv",
     "editor",
@@ -12,7 +12,7 @@
   "samples": [],
   "relatedPackages": {},
   "_upm": {
-    "changelog": ""
+    "changelog": "1.0.0: Initial CSV Editor release with multi-table CSV support, Define Table Ranges dialog, auto-save, statistics, freeze headers, and spreadsheet-style editing."
   },
   "author": {
     "name": "Umair Saifullah",

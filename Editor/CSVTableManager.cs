@@ -15,7 +15,7 @@ namespace THEBADDEST
     public static class CSVTableManager
     {
         private const string CSV_DATA_FOLDER = "Assets/CSVData";
-        private static Dictionary<string, CSVTable> loadedTables = new Dictionary<string, CSVTable>();
+        private static Dictionary<string, CSVTable> loadedTables = new Dictionary<string, CSVTable>(); // Key: "filePath:tableName"
 
         /// <summary>
         /// Ensure the CSV data folder exists
@@ -30,12 +30,12 @@ namespace THEBADDEST
         }
 
         /// <summary>
-        /// Get all CSV tables from the data folder
+        /// Get all CSV files from the data folder
         /// </summary>
-        public static List<string> GetAllTableNames()
+        public static List<string> GetAllFileNames()
         {
             EnsureDataFolderExists();
-            List<string> tableNames = new List<string>();
+            List<string> fileNames = new List<string>();
 
             if (Directory.Exists(CSV_DATA_FOLDER))
             {
@@ -43,25 +43,65 @@ namespace THEBADDEST
                 foreach (string file in csvFiles)
                 {
                     string fileName = Path.GetFileNameWithoutExtension(file);
-                    tableNames.Add(fileName);
+                    fileNames.Add(fileName);
                 }
             }
 
-            return tableNames;
+            return fileNames;
         }
 
         /// <summary>
-        /// Load a CSV table from file
+        /// Get all table names in format "filePath:tableName"
         /// </summary>
-        public static CSVTable LoadTable(string tableName)
+        public static List<string> GetAllTableNames()
         {
-            if (loadedTables.ContainsKey(tableName))
+            EnsureDataFolderExists();
+            List<string> tableIds = new List<string>();
+
+            if (Directory.Exists(CSV_DATA_FOLDER))
             {
-                return loadedTables[tableName];
+                string[] csvFiles = Directory.GetFiles(CSV_DATA_FOLDER, "*.csv", SearchOption.TopDirectoryOnly);
+                foreach (string file in csvFiles)
+                {
+                    var tables = CSVFileManager.GetAllTablesInFile(file);
+                    foreach (var tableInfo in tables)
+                    {
+                        tableIds.Add(tableInfo.GetTableId());
+                    }
+                }
             }
 
-            string filePath = Path.Combine(CSV_DATA_FOLDER, $"{tableName}.csv");
-            
+            return tableIds;
+        }
+
+        /// <summary>
+        /// Load a CSV table from file (supports both old format and new multi-table format)
+        /// </summary>
+        public static CSVTable LoadTable(string tableId)
+        {
+            // tableId format: "filePath:tableName" or legacy "tableName"
+            if (loadedTables.ContainsKey(tableId))
+            {
+                return loadedTables[tableId];
+            }
+
+            string filePath;
+            string tableName;
+
+            if (tableId.Contains(":"))
+            {
+                // New format: "filePath:tableName"
+                int colonIndex = tableId.LastIndexOf(':');
+                filePath = tableId.Substring(0, colonIndex);
+                tableName = tableId.Substring(colonIndex + 1);
+            }
+            else
+            {
+                // Legacy format: just table name
+                tableName = tableId;
+                filePath = Path.Combine(CSV_DATA_FOLDER, $"{tableName}.csv");
+            }
+
             if (!File.Exists(filePath))
             {
                 return null;
@@ -69,37 +109,158 @@ namespace THEBADDEST
 
             try
             {
-                CSVTable table = ParseCSVFile(filePath);
-                table.SetFilePath(filePath);
-                loadedTables[tableName] = table;
+                CSVTable table = ParseCSVFile(filePath, tableName);
+                if (table != null)
+                {
+                    table.SetFilePath(filePath);
+                    loadedTables[tableId] = table;
+                }
                 return table;
             }
             catch (Exception e)
             {
-                Debug.LogError($"Error loading CSV table {tableName}: {e.Message}");
+                Debug.LogError($"Error loading CSV table {tableId}: {e.Message}");
                 return null;
             }
         }
 
         /// <summary>
-        /// Parse a CSV file into a CSVTable
+        /// Load a table by file path and table name
         /// </summary>
-        private static CSVTable ParseCSVFile(string filePath)
+        public static CSVTable LoadTable(string filePath, string tableName)
+        {
+            string tableId = $"{filePath}:{tableName}";
+            return LoadTable(tableId);
+        }
+
+        /// <summary>
+        /// Parse a CSV file into a CSVTable (supports multi-table format)
+        /// </summary>
+        private static CSVTable ParseCSVFile(string filePath, string tableName = null)
         {
             string[] lines = File.ReadAllLines(filePath, Encoding.UTF8);
             
             if (lines.Length == 0)
             {
-                string tableName = Path.GetFileNameWithoutExtension(filePath);
+                if (tableName == null)
+                    tableName = Path.GetFileNameWithoutExtension(filePath);
                 return new CSVTable(tableName, filePath);
             }
 
-            // Parse header
-            List<string> headers = ParseCSVLine(lines[0]);
-            string tableName2 = Path.GetFileNameWithoutExtension(filePath);
-            CSVTable table = new CSVTable(tableName2, filePath);
+            // Check if this is a multi-table file
+            var allTables = CSVFileManager.GetAllTablesInFile(filePath);
             
-            // Initialize with headers (default to String type for imported files)
+            if (allTables.Count > 1 || (allTables.Count == 1 && allTables[0].TableName != Path.GetFileNameWithoutExtension(filePath)))
+            {
+                // Multi-table format
+                TableInfo tableInfo = null;
+                if (tableName != null)
+                {
+                    tableInfo = allTables.FirstOrDefault(t => t.TableName == tableName);
+                }
+                else
+                {
+                    // If no table name specified, use first table
+                    tableInfo = allTables.Count > 0 ? allTables[0] : null;
+                }
+
+                if (tableInfo == null)
+                {
+                    return null;
+                }
+
+                return ParseTableFromLines(lines, tableInfo);
+            }
+            else
+            {
+                // Legacy single-table format (backward compatibility)
+                if (tableName == null)
+                    tableName = Path.GetFileNameWithoutExtension(filePath);
+
+                // Check if first line is headers (contains comma) or table name
+                bool firstLineIsHeader = lines[0].Contains(",");
+                
+                if (firstLineIsHeader)
+                {
+                    // Old format: headers on first line
+                    List<string> headers = ParseCSVLine(lines[0]);
+                    CSVTable table = new CSVTable(tableName, filePath);
+                    
+                    List<CSVDataType> types = new List<CSVDataType>();
+                    for (int i = 0; i < headers.Count; i++)
+                    {
+                        types.Add(CSVDataType.String);
+                    }
+                    table.InitializeHeaders(headers, types);
+
+                    // Parse rows
+                    for (int i = 1; i < lines.Length; i++)
+                    {
+                        if (string.IsNullOrWhiteSpace(lines[i]))
+                            continue;
+
+                        List<string> values = ParseCSVLine(lines[i]);
+                        table.AddRow(values);
+                    }
+
+                    return table;
+                }
+                else
+                {
+                    // New format but single table: first line is table name
+                    if (lines.Length < 2)
+                    {
+                        return new CSVTable(tableName, filePath);
+                    }
+
+                    List<string> headers = ParseCSVLine(lines[1]);
+                    CSVTable table = new CSVTable(tableName, filePath);
+                    
+                    List<CSVDataType> types = new List<CSVDataType>();
+                    for (int i = 0; i < headers.Count; i++)
+                    {
+                        types.Add(CSVDataType.String);
+                    }
+                    table.InitializeHeaders(headers, types);
+
+                    // Parse rows (starting from line 2)
+                    for (int i = 2; i < lines.Length; i++)
+                    {
+                        if (string.IsNullOrWhiteSpace(lines[i]))
+                            continue;
+
+                        List<string> values = ParseCSVLine(lines[i]);
+                        table.AddRow(values);
+                    }
+
+                    return table;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Parse a specific table from lines using TableInfo
+        /// </summary>
+        private static CSVTable ParseTableFromLines(string[] lines, TableInfo tableInfo)
+        {
+            if (tableInfo.StartLineIndex >= lines.Length)
+            {
+                return new CSVTable(tableInfo.TableName, tableInfo.FilePath);
+            }
+
+            // Table name is on StartLineIndex
+            // Headers should be on StartLineIndex + 1
+            // Data rows start from StartLineIndex + 2
+
+            if (tableInfo.StartLineIndex + 1 >= lines.Length)
+            {
+                // Only table name, no headers
+                return new CSVTable(tableInfo.TableName, tableInfo.FilePath);
+            }
+
+            List<string> headers = ParseCSVLine(lines[tableInfo.StartLineIndex + 1]);
+            CSVTable table = new CSVTable(tableInfo.TableName, tableInfo.FilePath);
+            
             List<CSVDataType> types = new List<CSVDataType>();
             for (int i = 0; i < headers.Count; i++)
             {
@@ -107,8 +268,8 @@ namespace THEBADDEST
             }
             table.InitializeHeaders(headers, types);
 
-            // Parse rows
-            for (int i = 1; i < lines.Length; i++)
+            // Parse rows (from StartLineIndex + 2 to EndLineIndex)
+            for (int i = tableInfo.StartLineIndex + 2; i < tableInfo.EndLineIndex; i++)
             {
                 if (string.IsNullOrWhiteSpace(lines[i]))
                     continue;
@@ -166,7 +327,7 @@ namespace THEBADDEST
         }
 
         /// <summary>
-        /// Save a CSV table to file
+        /// Save a CSV table to file (preserves other tables in multi-table files)
         /// </summary>
         public static bool SaveTable(CSVTable table)
         {
@@ -181,34 +342,140 @@ namespace THEBADDEST
 
             try
             {
-                StringBuilder csv = new StringBuilder();
+                // Check if file has multiple tables
+                var allTables = CSVFileManager.GetAllTablesInFile(filePath);
+                bool isMultiTableFile = allTables.Count > 1 || 
+                    (allTables.Count == 1 && allTables[0].TableName != Path.GetFileNameWithoutExtension(filePath));
 
-                // Write headers
-                csv.AppendLine(FormatCSVLine(table.Headers));
-
-                // Write rows
-                foreach (var row in table.Rows)
+                if (isMultiTableFile)
                 {
-                    List<string> values = row.Select(cell => cell.ToString()).ToList();
-                    csv.AppendLine(FormatCSVLine(values));
+                    // Multi-table file: preserve other tables
+                    return SaveTableInMultiTableFile(table, filePath, allTables);
                 }
-
-                File.WriteAllText(filePath, csv.ToString(), Encoding.UTF8);
-                AssetDatabase.Refresh();
-
-                // Update loaded tables
-                if (loadedTables.ContainsKey(table.TableName))
+                else
                 {
-                    loadedTables[table.TableName] = table;
+                    // Single table file: simple save
+                    return SaveSingleTableFile(table, filePath);
                 }
-
-                return true;
             }
             catch (Exception e)
             {
                 Debug.LogError($"Error saving CSV table {table.TableName}: {e.Message}");
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Save a table in a multi-table file (preserves other tables)
+        /// </summary>
+        private static bool SaveTableInMultiTableFile(CSVTable table, string filePath, List<TableInfo> allTables)
+        {
+            if (!File.Exists(filePath))
+            {
+                // New file, just save this table
+                return SaveSingleTableFile(table, filePath);
+            }
+
+            string[] lines = File.ReadAllLines(filePath, Encoding.UTF8);
+            List<string> newLines = new List<string>();
+
+            // Find the table being saved
+            TableInfo tableInfo = allTables.FirstOrDefault(t => t.TableName == table.TableName);
+            if (tableInfo == null)
+            {
+                // Table not found, append at end
+                // Read all lines and append new table
+                newLines.AddRange(lines);
+                if (lines.Length > 0 && !string.IsNullOrWhiteSpace(lines[lines.Length - 1]))
+                {
+                    newLines.Add(""); // Add blank line separator
+                }
+                newLines.Add(table.TableName);
+                newLines.Add(FormatCSVLine(table.Headers));
+                foreach (var row in table.Rows)
+                {
+                    List<string> values = row.Select(cell => cell.ToString()).ToList();
+                    newLines.Add(FormatCSVLine(values));
+                }
+            }
+            else
+            {
+                // Replace existing table section
+                // Add lines before this table
+                for (int i = 0; i < tableInfo.StartLineIndex; i++)
+                {
+                    newLines.Add(lines[i]);
+                }
+
+                // Add updated table
+                newLines.Add(table.TableName);
+                newLines.Add(FormatCSVLine(table.Headers));
+                foreach (var row in table.Rows)
+                {
+                    List<string> values = row.Select(cell => cell.ToString()).ToList();
+                    newLines.Add(FormatCSVLine(values));
+                }
+
+                // Add lines after this table (skip the old table section)
+                for (int i = tableInfo.EndLineIndex; i < lines.Length; i++)
+                {
+                    newLines.Add(lines[i]);
+                }
+            }
+
+            // Write back to file
+            File.WriteAllLines(filePath, newLines.ToArray(), Encoding.UTF8);
+            AssetDatabase.Refresh();
+
+            // Clear cache and update loaded tables
+            CSVFileManager.ClearCache(filePath);
+            string tableId = $"{filePath}:{table.TableName}";
+            if (loadedTables.ContainsKey(tableId))
+            {
+                loadedTables[tableId] = table;
+            }
+
+            table.MarkClean();
+            return true;
+        }
+
+        /// <summary>
+        /// Save a single table file (legacy format)
+        /// </summary>
+        private static bool SaveSingleTableFile(CSVTable table, string filePath)
+        {
+            StringBuilder csv = new StringBuilder();
+
+            // Write headers
+            csv.AppendLine(FormatCSVLine(table.Headers));
+
+            // Write rows
+            foreach (var row in table.Rows)
+            {
+                List<string> values = row.Select(cell => cell.ToString()).ToList();
+                csv.AppendLine(FormatCSVLine(values));
+            }
+
+            File.WriteAllText(filePath, csv.ToString(), Encoding.UTF8);
+            AssetDatabase.Refresh();
+
+            // Update loaded tables
+            string tableId = $"{filePath}:{table.TableName}";
+            if (loadedTables.ContainsKey(tableId))
+            {
+                loadedTables[tableId] = table;
+            }
+            else
+            {
+                // Also support legacy format
+                if (loadedTables.ContainsKey(table.TableName))
+                {
+                    loadedTables[table.TableName] = table;
+                }
+            }
+
+            table.MarkClean();
+            return true;
         }
 
         /// <summary>
@@ -237,55 +504,69 @@ namespace THEBADDEST
         }
 
         /// <summary>
-        /// Create a new table
+        /// Create a new table (legacy method - creates new file)
         /// </summary>
         public static CSVTable CreateTable(string tableName, List<string> headers, List<CSVDataType> types = null)
         {
-            if (string.IsNullOrEmpty(tableName))
-            {
-                Debug.LogError("Table name cannot be empty");
-                return null;
-            }
-
-            EnsureDataFolderExists();
-
             string filePath = Path.Combine(CSV_DATA_FOLDER, $"{tableName}.csv");
-            
-            if (File.Exists(filePath))
-            {
-                Debug.LogWarning($"Table {tableName} already exists");
-                return LoadTable(tableName);
-            }
-
-            CSVTable table = new CSVTable(tableName, filePath);
-            table.InitializeHeaders(headers, types);
-            loadedTables[tableName] = table;
-
-            // Save empty table
-            SaveTable(table);
-
-            return table;
+            return AddTableToFile(filePath, tableName, headers, types);
         }
 
         /// <summary>
-        /// Delete a table
+        /// Delete a table (supports both single-table files and multi-table files)
         /// </summary>
-        public static bool DeleteTable(string tableName)
+        public static bool DeleteTable(string tableId)
         {
-            string filePath = Path.Combine(CSV_DATA_FOLDER, $"{tableName}.csv");
-            
-            if (File.Exists(filePath))
+            string filePath;
+            string tableName;
+
+            if (tableId.Contains(":"))
             {
+                // New format: "filePath:tableName"
+                int colonIndex = tableId.LastIndexOf(':');
+                filePath = tableId.Substring(0, colonIndex);
+                tableName = tableId.Substring(colonIndex + 1);
+            }
+            else
+            {
+                // Legacy format: just table name
+                tableName = tableId;
+                filePath = Path.Combine(CSV_DATA_FOLDER, $"{tableName}.csv");
+            }
+
+            if (!File.Exists(filePath))
+            {
+                return false;
+            }
+
+            // Check if file has multiple tables
+            var allTables = CSVFileManager.GetAllTablesInFile(filePath);
+            bool isMultiTableFile = allTables.Count > 1 || 
+                (allTables.Count == 1 && allTables[0].TableName != Path.GetFileNameWithoutExtension(filePath));
+
+            if (isMultiTableFile)
+            {
+                // Delete table from multi-table file
+                return DeleteTableFromFile(filePath, tableName);
+            }
+            else
+            {
+                // Delete entire file (single table)
                 File.Delete(filePath);
                 AssetDatabase.Refresh();
-            }
+                CSVFileManager.ClearCache(filePath);
+                
+                if (loadedTables.ContainsKey(tableId))
+                {
+                    loadedTables.Remove(tableId);
+                }
+                if (loadedTables.ContainsKey(tableName))
+                {
+                    loadedTables.Remove(tableName);
+                }
 
-            if (loadedTables.ContainsKey(tableName))
-            {
-                loadedTables.Remove(tableName);
+                return true;
             }
-
-            return true;
         }
 
         /// <summary>
@@ -318,17 +599,30 @@ namespace THEBADDEST
             string tableName = Path.GetFileNameWithoutExtension(fileName);
             string destPath = Path.Combine(CSV_DATA_FOLDER, fileName);
 
-            // If file already exists in CSVData, load it
+            // If file already exists in CSVData, load first table
             if (File.Exists(destPath))
             {
-                return LoadTable(tableName);
+                var tables = CSVFileManager.GetAllTablesInFile(destPath);
+                if (tables.Count > 0)
+                {
+                    return LoadTable(destPath, tables[0].TableName);
+                }
+                return null;
             }
 
             // Copy file to CSVData folder
             File.Copy(absolutePath, destPath, true);
             AssetDatabase.Refresh();
+            CSVFileManager.ClearCache(destPath);
 
-            return LoadTable(tableName);
+            // Load first table from imported file
+            var importedTables = CSVFileManager.GetAllTablesInFile(destPath);
+            if (importedTables.Count > 0)
+            {
+                return LoadTable(destPath, importedTables[0].TableName);
+            }
+            
+            return null;
         }
 
         /// <summary>
@@ -349,6 +643,129 @@ namespace THEBADDEST
         {
             // For simplicity, we'll track this in the editor window
             // This could be enhanced with change tracking
+            return true;
+        }
+
+        /// <summary>
+        /// Add a new table to the end of a CSV file
+        /// </summary>
+        public static CSVTable AddTableToFile(string filePath, string tableName, List<string> headers, List<CSVDataType> types = null)
+        {
+            EnsureDataFolderExists();
+
+            if (string.IsNullOrEmpty(filePath))
+            {
+                // Create new file
+                filePath = Path.Combine(CSV_DATA_FOLDER, $"{tableName}.csv");
+            }
+
+            if (!File.Exists(filePath))
+            {
+                // New file, create first table
+                CSVTable table = new CSVTable(tableName, filePath);
+                table.InitializeHeaders(headers, types);
+                
+                // Save as multi-table format
+                List<string> lines = new List<string>();
+                lines.Add(tableName);
+                lines.Add(FormatCSVLine(headers));
+                // Add empty rows if needed
+                File.WriteAllLines(filePath, lines.ToArray(), Encoding.UTF8);
+                AssetDatabase.Refresh();
+                CSVFileManager.ClearCache(filePath);
+                
+                return table;
+            }
+
+            // Append to existing file
+            string[] existingLines = File.ReadAllLines(filePath, Encoding.UTF8);
+            List<string> newLines = new List<string>(existingLines);
+
+            // Add blank line separator if file doesn't end with one
+            if (newLines.Count > 0 && !string.IsNullOrWhiteSpace(newLines[newLines.Count - 1]))
+            {
+                newLines.Add("");
+            }
+
+            // Add table name
+            newLines.Add(tableName);
+            
+            // Add headers
+            newLines.Add(FormatCSVLine(headers));
+
+            // Write back
+            File.WriteAllLines(filePath, newLines.ToArray(), Encoding.UTF8);
+            AssetDatabase.Refresh();
+            CSVFileManager.ClearCache(filePath);
+
+            // Create and return table
+            CSVTable newTable = new CSVTable(tableName, filePath);
+            newTable.InitializeHeaders(headers, types);
+            return newTable;
+        }
+
+        /// <summary>
+        /// Delete a table from a multi-table file
+        /// </summary>
+        public static bool DeleteTableFromFile(string filePath, string tableName)
+        {
+            if (!File.Exists(filePath))
+            {
+                return false;
+            }
+
+            var allTables = CSVFileManager.GetAllTablesInFile(filePath);
+            TableInfo tableInfo = allTables.FirstOrDefault(t => t.TableName == tableName);
+            
+            if (tableInfo == null)
+            {
+                return false;
+            }
+
+            string[] lines = File.ReadAllLines(filePath, Encoding.UTF8);
+            List<string> newLines = new List<string>();
+
+            // Add lines before this table
+            for (int i = 0; i < tableInfo.StartLineIndex; i++)
+            {
+                newLines.Add(lines[i]);
+            }
+
+            // Skip the table section (from StartLineIndex to EndLineIndex)
+            // Also skip the blank line before next table if it exists
+            int skipStart = tableInfo.StartLineIndex;
+            int skipEnd = tableInfo.EndLineIndex;
+            
+            // If there's a blank line after the table, skip it too
+            if (skipEnd < lines.Length && string.IsNullOrWhiteSpace(lines[skipEnd]))
+            {
+                skipEnd++;
+            }
+
+            // Add lines after this table
+            for (int i = skipEnd; i < lines.Length; i++)
+            {
+                newLines.Add(lines[i]);
+            }
+
+            // Remove trailing blank lines at the end
+            while (newLines.Count > 0 && string.IsNullOrWhiteSpace(newLines[newLines.Count - 1]))
+            {
+                newLines.RemoveAt(newLines.Count - 1);
+            }
+
+            // Write back to file
+            File.WriteAllLines(filePath, newLines.ToArray(), Encoding.UTF8);
+            AssetDatabase.Refresh();
+            CSVFileManager.ClearCache(filePath);
+
+            // Remove from loaded tables
+            string tableId = $"{filePath}:{tableName}";
+            if (loadedTables.ContainsKey(tableId))
+            {
+                loadedTables.Remove(tableId);
+            }
+
             return true;
         }
 
@@ -426,5 +843,92 @@ namespace THEBADDEST
                 return false;
             }
         }
+
+        /// <summary>
+        /// Convert a single CSV file into a multi-table layout based on named row ranges.
+        /// Row numbers are 1-based and include the header row. Row 1 is treated as the header line;
+        /// data starts at row 2.
+        /// </summary>
+        public static bool ConvertSingleFileToMultiTableByRanges(string filePath, List<RowRangeDefinition> ranges)
+        {
+            if (string.IsNullOrEmpty(filePath) || ranges == null || ranges.Count == 0)
+            {
+                Debug.LogError("ConvertSingleFileToMultiTableByRanges: invalid arguments.");
+                return false;
+            }
+
+            if (!File.Exists(filePath))
+            {
+                Debug.LogError($"ConvertSingleFileToMultiTableByRanges: file not found at path {filePath}");
+                return false;
+            }
+
+            try
+            {
+                string[] lines = File.ReadAllLines(filePath, Encoding.UTF8);
+                if (lines.Length == 0)
+                {
+                    Debug.LogError("ConvertSingleFileToMultiTableByRanges: source CSV is empty.");
+                    return false;
+                }
+
+                int totalRows = lines.Length;
+
+                // Sort ranges by start row to write them in order
+                var orderedRanges = ranges
+                    .OrderBy(r => r.StartRow)
+                    .ToList();
+
+                List<string> newLines = new List<string>();
+                bool firstTable = true;
+
+                foreach (var range in orderedRanges)
+                {
+                    if (!firstTable)
+                    {
+                        // Blank line separator between tables
+                        newLines.Add(string.Empty);
+                    }
+
+                    firstTable = false;
+
+                    // Table name line
+                    newLines.Add(range.TableName);
+
+                    // Header line: always taken from the original header row (row 1 -> index 0)
+                    string headerLine = lines[0];
+                    newLines.Add(headerLine);
+
+                    // Data lines: convert 1-based row indices (including header) to 0-based line indices.
+                    // We never duplicate the header as data, so clamp start at index 1.
+                    int dataStartIndex = Mathf.Max(range.StartRow - 1, 1);
+                    int dataEndIndex = Mathf.Min(range.EndRow - 1, totalRows - 1);
+
+                    for (int i = dataStartIndex; i <= dataEndIndex; i++)
+                    {
+                        if (i < 0 || i >= totalRows)
+                            continue;
+
+                        var line = lines[i];
+                        if (string.IsNullOrWhiteSpace(line))
+                            continue;
+
+                        newLines.Add(line);
+                    }
+                }
+
+                File.WriteAllLines(filePath, newLines.ToArray(), Encoding.UTF8);
+                AssetDatabase.Refresh();
+                CSVFileManager.ClearCache(filePath);
+
+                return true;
+            }
+            catch (Exception e)
+            {
+                Debug.LogError($"Error converting CSV file to multi-table layout: {e.Message}");
+                return false;
+            }
+        }
     }
 }
+
